@@ -1,6 +1,8 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FrameTrace.Editor.Domain;
 
 namespace FrameTrace.Editor.Services;
@@ -14,9 +16,11 @@ public sealed class DuplicateAssetDetector
         PropertyNamingPolicy = new SnakeCaseNamingPolicy()
     };
 
-    public DuplicateCheckResult Check(string sourceVideoPath, string sourceDisplayName, string assetsDirectory)
+    public DuplicateCheckResult Check(string sourceVideoPath, string sourceDisplayName, string assetsDirectory, string? categoryPath = null)
     {
         var sourceHash = CalculateHash(sourceVideoPath);
+        var sourceLength = new FileInfo(sourceVideoPath).Length;
+        DuplicateCheckResult? sharedVideo = null;
         if (!Directory.Exists(assetsDirectory))
         {
             return DuplicateCheckResult.Unique(sourceHash);
@@ -24,34 +28,47 @@ public sealed class DuplicateAssetDetector
 
         foreach (var recordPath in Directory.EnumerateFiles(assetsDirectory, "record.js", SearchOption.AllDirectories))
         {
-            var record = TryReadRecord(recordPath);
-            if (record is null)
+            var storedRecord = TryReadRecord(recordPath);
+            if (storedRecord is null)
             {
                 continue;
             }
 
-            if (!string.Equals(sourceDisplayName, record.DisplayName, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
+            var record = storedRecord.Record;
             var existingVideoPath = ResolveVideoPath(recordPath, record.LocalPath, assetsDirectory);
-            if (!File.Exists(existingVideoPath))
+            if (!File.Exists(existingVideoPath) || new FileInfo(existingVideoPath).Length != sourceLength)
             {
                 continue;
             }
 
-            var existingHash = CalculateHash(existingVideoPath);
-            if (string.Equals(sourceHash, existingHash, StringComparison.OrdinalIgnoreCase))
+            var existingHash = record.ContentHash;
+            if (string.IsNullOrWhiteSpace(existingHash))
             {
-                return DuplicateCheckResult.Duplicate(sourceHash, record.DisplayName);
+                existingHash = CalculateHash(existingVideoPath);
+                storedRecord.Json["content_hash"] = existingHash;
+                WriteRecordFile(recordPath, storedRecord.Json);
+            }
+
+            if (string.Equals(sourceHash, existingHash, StringComparison.OrdinalIgnoreCase) &&
+                FilesEqual(sourceVideoPath, existingVideoPath))
+            {
+                var sameRecord = categoryPath is not null &&
+                    string.Equals(NormalizeCategory(categoryPath), NormalizeCategory(record.FolderName), StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(sourceDisplayName, record.DisplayName, StringComparison.OrdinalIgnoreCase);
+                var match = new DuplicateCheckResult(sameRecord, sourceHash, record.DisplayName, existingVideoPath);
+                if (sameRecord)
+                {
+                    return match;
+                }
+
+                sharedVideo ??= match;
             }
         }
 
-        return DuplicateCheckResult.Unique(sourceHash);
+        return sharedVideo ?? DuplicateCheckResult.Unique(sourceHash);
     }
 
-    private static string ResolveVideoPath(string recordPath, string localPath, string assetsDirectory)
+    internal static string ResolveVideoPath(string recordPath, string localPath, string assetsDirectory)
     {
         var normalizedPath = localPath.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
         var recordDirectory = Path.GetDirectoryName(recordPath)!;
@@ -74,7 +91,7 @@ public sealed class DuplicateAssetDetector
         return relativeToRecordPath;
     }
 
-    private static AssetRecord? TryReadRecord(string recordPath)
+    private static StoredAssetRecord? TryReadRecord(string recordPath)
     {
         var script = File.ReadAllText(recordPath);
         var start = script.IndexOf(RecordVariable, StringComparison.Ordinal);
@@ -84,7 +101,19 @@ public sealed class DuplicateAssetDetector
         }
 
         var json = script[(start + RecordVariable.Length)..].Trim().TrimEnd(';');
-        return JsonSerializer.Deserialize<AssetRecord>(json, JsonOptions);
+        if (JsonNode.Parse(json) is not JsonObject recordJson)
+        {
+            return null;
+        }
+
+        var record = recordJson.Deserialize<AssetRecord>(JsonOptions);
+        return record is null ? null : new StoredAssetRecord(record, recordJson);
+    }
+
+    private static void WriteRecordFile(string recordPath, JsonObject recordJson)
+    {
+        var content = $"{RecordVariable} {JsonSerializer.Serialize(recordJson, JsonOptions)};{Environment.NewLine}";
+        File.WriteAllText(recordPath, content, new UTF8Encoding(false));
     }
 
     private static string CalculateHash(string filePath)
@@ -93,11 +122,35 @@ public sealed class DuplicateAssetDetector
         using var md5 = MD5.Create();
         return Convert.ToHexString(md5.ComputeHash(stream));
     }
+
+    private static string NormalizeCategory(string path) =>
+        string.Join("/", path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    private static bool FilesEqual(string firstPath, string secondPath)
+    {
+        using var first = File.OpenRead(firstPath);
+        using var second = File.OpenRead(secondPath);
+        var firstBuffer = new byte[81920];
+        var secondBuffer = new byte[firstBuffer.Length];
+        int count;
+        while ((count = first.Read(firstBuffer, 0, firstBuffer.Length)) > 0)
+        {
+            var read = 0;
+            while (read < count)
+            {
+                var next = second.Read(secondBuffer, read, count - read);
+                if (next == 0) return false;
+                read += next;
+            }
+            if (!firstBuffer.AsSpan(0, count).SequenceEqual(secondBuffer.AsSpan(0, count))) return false;
+        }
+        return second.ReadByte() == -1;
+    }
+
+    private sealed record StoredAssetRecord(AssetRecord Record, JsonObject Json);
 }
 
-public sealed record DuplicateCheckResult(bool IsDuplicate, string ContentHash, string? ExistingDisplayName)
+public sealed record DuplicateCheckResult(bool IsDuplicate, string ContentHash, string? ExistingDisplayName, string? ExistingVideoPath)
 {
-    public static DuplicateCheckResult Unique(string contentHash) => new(false, contentHash, null);
-
-    public static DuplicateCheckResult Duplicate(string contentHash, string displayName) => new(true, contentHash, displayName);
+    public static DuplicateCheckResult Unique(string contentHash) => new(false, contentHash, null, null);
 }

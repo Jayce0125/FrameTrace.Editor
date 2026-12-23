@@ -55,7 +55,7 @@ public sealed class AssetPublisher
         }
 
         Directory.CreateDirectory(assetsDirectory);
-        var duplicateCheck = duplicateAssetDetector.Check(mainVideo.FullName, previewRecord.DisplayName, assetsDirectory);
+        var duplicateCheck = duplicateAssetDetector.Check(mainVideo.FullName, previewRecord.DisplayName, assetsDirectory, folderName);
         if (duplicateCheck.IsDuplicate)
         {
             return PublishResult.Skipped($"与已发布记录“{duplicateCheck.ExistingDisplayName}”的主视频内容相同。");
@@ -71,8 +71,11 @@ public sealed class AssetPublisher
         {
             Directory.CreateDirectory(temporaryDirectory);
 
-            var mainVideoTarget = Path.Combine(temporaryDirectory, mainVideo.Name);
-            File.Copy(mainVideo.FullName, mainVideoTarget, false);
+            var mainVideoTarget = duplicateCheck.ExistingVideoPath ?? Path.Combine(temporaryDirectory, mainVideo.Name);
+            if (duplicateCheck.ExistingVideoPath is null)
+            {
+                File.Copy(mainVideo.FullName, mainVideoTarget, false);
+            }
             var thumbnail = thumbnailGenerator.Generate(mainVideoTarget, temporaryDirectory, assetId, configuration);
 
             var references = CopyReferenceResources(previewRecord.ScanResult.References, previewRecord.SourceDirectory, temporaryDirectory);
@@ -84,7 +87,9 @@ public sealed class AssetPublisher
                 Id = assetId,
                 DisplayName = previewRecord.DisplayName,
                 MediaType = "video",
-                LocalPath = mainVideo.Name,
+                LocalPath = duplicateCheck.ExistingVideoPath is null
+                    ? mainVideo.Name
+                    : Path.GetRelativePath(finalDirectory, duplicateCheck.ExistingVideoPath).Replace(Path.DirectorySeparatorChar, '/'),
                 FolderName = folderName,
                 PosterPath = thumbnail.FileName,
                 Prompt = prompt,

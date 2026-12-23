@@ -101,7 +101,50 @@ public sealed class LibraryAssetManager
         return updatedRecord;
     }
 
-    public void Delete(LibraryAsset asset) => Directory.Delete(Path.GetDirectoryName(asset.RecordPath)!, true);
+    public void Delete(LibraryAsset asset, string assetsDirectory)
+    {
+        var assets = Load(assetsDirectory, out var warnings);
+        if (warnings.Count > 0)
+        {
+            throw new InvalidDataException($"无法安全检查视频引用：{string.Join("；", warnings)}");
+        }
+
+        var directory = Path.GetFullPath(Path.GetDirectoryName(asset.RecordPath)!);
+        var videoPath = DuplicateAssetDetector.ResolveVideoPath(asset.RecordPath, asset.Record.LocalPath, assetsDirectory);
+        var remainingVideos = assets
+            .Where(other => !string.Equals(other.RecordPath, asset.RecordPath, StringComparison.OrdinalIgnoreCase))
+            .Select(other => DuplicateAssetDetector.ResolveVideoPath(other.RecordPath, other.Record.LocalPath, assetsDirectory))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        {
+            if (!remainingVideos.Contains(Path.GetFullPath(file)))
+            {
+                File.Delete(file);
+            }
+        }
+        foreach (var child in Directory.EnumerateDirectories(directory, "*", SearchOption.AllDirectories)
+                     .OrderByDescending(path => path.Length))
+        {
+            if (!Directory.EnumerateFileSystemEntries(child).Any()) Directory.Delete(child);
+        }
+        if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+
+        var videoDirectory = Path.GetDirectoryName(videoPath)!;
+        var relativeVideoPath = Path.GetRelativePath(assetsDirectory, videoPath);
+        if (!remainingVideos.Contains(videoPath) &&
+            !Path.IsPathRooted(relativeVideoPath) &&
+            relativeVideoPath != ".." &&
+            !relativeVideoPath.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
+            !string.Equals(videoDirectory, directory, StringComparison.OrdinalIgnoreCase) &&
+            !File.Exists(Path.Combine(videoDirectory, "record.js")) &&
+            File.Exists(videoPath))
+        {
+            File.Delete(videoPath);
+            if (!string.Equals(Path.GetFullPath(videoDirectory), Path.GetFullPath(assetsDirectory), StringComparison.OrdinalIgnoreCase) &&
+                !Directory.EnumerateFileSystemEntries(videoDirectory).Any()) Directory.Delete(videoDirectory);
+        }
+    }
 
     public void Clear(string assetsDirectory)
     {

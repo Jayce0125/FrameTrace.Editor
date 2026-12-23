@@ -31,6 +31,9 @@
             <TextBox x:Name="SourceDirectoryTextBox" IsReadOnly="True" MinHeight="32" Padding="8,5" />
             <Button Grid.Column="1" Margin="12,0,0,0" Padding="12,5" Click="SelectSingleRecord_Click">选择单条记录</Button>
             <Button Grid.Column="2" Margin="8,0,0,0" Padding="12,5" Click="SelectBatch_Click">选择批次目录</Button>
+            <Button Grid.Column="3" x:Name="BatchConfirmPromptButton" Margin="8,0,0,0" Padding="12,5"
+                    IsEnabled="False" Click="BatchConfirmPrompt_Click"
+                    ToolTip="仅为缺少提示词且未手动确认的有效待处理记录填入“不需要提示词”；引用资源仍照常导入。">批量填入提示词</Button>
         </Grid>
 
         <Grid Grid.Row="2">

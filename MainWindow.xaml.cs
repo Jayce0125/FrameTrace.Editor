@@ -12,6 +12,7 @@ namespace FrameTrace.Editor;
 
 public partial class MainWindow : Window
 {
+    private const string NoPromptText = "不需要提示词";
     private readonly BatchImportScanner batchImportScanner = new();
     private readonly DuplicateAssetDetector duplicateAssetDetector = new();
     private readonly AssetPublisher assetPublisher = new();
@@ -88,6 +89,7 @@ public partial class MainWindow : Window
         ConfirmPromptButton.IsEnabled = false;
         RecordDetailsTextBlock.Text = "选择一条记录后查看视频、元数据和校验信息。";
         UpdatePublishAvailability();
+        UpdateBatchConfirmPromptAvailability();
     }
 
     private void PreviewListView_SelectionChanged(object sender, SelectionChangedEventArgs eventArgs)
@@ -115,10 +117,6 @@ public partial class MainWindow : Window
         }
 
         row.Record.ConfirmPrompt(PromptTextBox.Text);
-        if (currentPreview is not null)
-        {
-            RunPreflightChecks(currentPreview);
-        }
         row.Refresh();
         if (ReferenceEquals(PreviewListView.SelectedItem, row))
         {
@@ -126,6 +124,48 @@ public partial class MainWindow : Window
         }
         RefreshSummary();
         UpdatePublishAvailability();
+    }
+
+    private void BatchConfirmPrompt_Click(object sender, RoutedEventArgs eventArgs)
+    {
+        if (currentPreview is null)
+        {
+            return;
+        }
+
+        var records = currentPreview.Records
+            .Where(record =>
+                record.ImportState == ImportState.Pending &&
+                record.ScanResult.IsValid &&
+                record.NeedsDefaultPrompt)
+            .ToArray();
+        if (records.Length == 0)
+        {
+            return;
+        }
+
+        var confirmation = $"将为当前预览中 {records.Length} 条缺少提示词且未手动确认的有效待处理记录填入“{NoPromptText}”。"
+            + $"{Environment.NewLine}已有提示词或已手动确认的记录不会修改；引用资源仍照常导入。"
+            + $"{Environment.NewLine}{Environment.NewLine}是否继续？";
+        if (MessageBox.Show(confirmation, "批量填入提示词", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        foreach (var record in records)
+        {
+            record.ConfirmPrompt(NoPromptText);
+        }
+
+        RefreshPreviewRows();
+        if (PreviewListView.SelectedItem is PreviewRecordRow selectedRow)
+        {
+            PromptTextBox.Text = selectedRow.Record.ConfirmedPrompt ?? string.Empty;
+            RecordDetailsTextBlock.Text = BuildRecordDetails(selectedRow.Record);
+        }
+        RefreshSummary();
+        UpdatePublishAvailability();
+        UpdateBatchConfirmPromptAvailability();
     }
 
     private void AddMetadata_Click(object sender, RoutedEventArgs eventArgs)
@@ -148,12 +188,11 @@ public partial class MainWindow : Window
             {
                 File.Copy(templatePath, metadataPath, false);
             }
-
             row.Record.ReloadMetadata();
             if (currentPreview is not null)
             {
                 NormalizeAspectRatios(currentPreview, configuration);
-                RunPreflightChecks(currentPreview);
+                NormalizeAspectRatios(currentPreview, configuration);
             }
             row.Refresh();
             if (ReferenceEquals(PreviewListView.SelectedItem, row))
@@ -162,6 +201,7 @@ public partial class MainWindow : Window
             }
             RefreshSummary();
             UpdatePublishAvailability();
+            UpdateBatchConfirmPromptAvailability();
             Process.Start(new ProcessStartInfo(metadataPath) { UseShellExecute = true });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -337,6 +377,7 @@ public partial class MainWindow : Window
             RefreshPreviewRows();
             RefreshSummary();
             UpdatePublishAvailability();
+            UpdateBatchConfirmPromptAvailability();
 
             var message = $"发布完成。成功 {succeeded} 条，跳过 {skipped} 条，失败 {failures.Count} 条，警告 {warnings.Count} 条。";
             if (failures.Count > 0)
@@ -382,14 +423,10 @@ public partial class MainWindow : Window
 
             try
             {
-                var duplicateCheck = duplicateAssetDetector.Check(
+                duplicateAssetDetector.Check(
                     record.ScanResult.MainVideo.FullName,
                     record.DisplayName,
                     configuration.AssetsDirectory);
-                if (duplicateCheck.IsDuplicate)
-                {
-                    record.SetPreflightMessage($"与已发布记录“{duplicateCheck.ExistingDisplayName}”的主视频内容相同。");
-                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
@@ -401,6 +438,14 @@ public partial class MainWindow : Window
     private void UpdatePublishAvailability()
     {
         PublishButton.IsEnabled = currentPreview?.ReadyCount > 0;
+    }
+
+    private void UpdateBatchConfirmPromptAvailability()
+    {
+        BatchConfirmPromptButton.IsEnabled = currentPreview?.Records.Any(record =>
+            record.ImportState == ImportState.Pending &&
+            record.ScanResult.IsValid &&
+            record.NeedsDefaultPrompt) == true;
     }
 
     private void RefreshPreviewRows()
@@ -467,15 +512,16 @@ public sealed class PreviewRecordRow : System.ComponentModel.INotifyPropertyChan
             ? "未指定"
             : Record.SuggestedCategoryPath.Replace(Path.DirectorySeparatorChar, '/');
         MainVideoName = Record.ScanResult.MainVideo?.Name ?? "未识别";
-        PromptStatus = Record.ScanResult.Prompt switch
-        {
-            null when Record.ScanResult.CandidatePromptFiles.Count > 0 => "需确认候选文件",
-            null => "需要手动填写",
-            _ when string.IsNullOrWhiteSpace(Record.ScanResult.Prompt) => "需要手动填写",
-            _ => Record.ScanResult.PromptSource is not null
-                ? $"已读取 {Record.ScanResult.PromptSource}"
-                : "已读取提示词"
-        };
+        PromptStatus = Record.ScanResult.Prompt is not null &&
+            !string.IsNullOrWhiteSpace(Record.ScanResult.Prompt)
+                ? Record.ScanResult.PromptSource is not null
+                    ? $"已读取 {Record.ScanResult.PromptSource}"
+                    : "已读取提示词"
+                : !string.IsNullOrWhiteSpace(Record.ConfirmedPrompt)
+                    ? "已确认提示词"
+                    : Record.ScanResult.CandidatePromptFiles.Count > 0
+                        ? "需确认候选文件"
+                        : "需要手动填写";
         Status = Record.ImportState switch
         {
             ImportState.Imported => "已导入",

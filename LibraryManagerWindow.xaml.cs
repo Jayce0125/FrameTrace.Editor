@@ -851,7 +851,7 @@ public partial class LibraryManagerWindow : System.Windows.Controls.UserControl
             return;
         }
 
-        DeleteAssets([row], "删除素材", $"确定删除“{row.Asset.Record.DisplayName}”及其视频、引用资源和提示词吗？此操作无法撤销。", "素材已删除，网页索引已更新。", "删除完成");
+        DeleteAssets([row], "删除素材", $"确定删除“{row.Asset.Record.DisplayName}”及其引用资源和提示词吗？仍被其他素材引用的视频会保留。此操作无法撤销。", "素材已删除，网页索引已更新。", "删除完成");
     }
 
     private void DeleteSelected_Click(object sender, RoutedEventArgs eventArgs)
@@ -868,7 +868,7 @@ public partial class LibraryManagerWindow : System.Windows.Controls.UserControl
             return;
         }
 
-        DeleteAssets(selected, "批量删除", $"确定删除选中的 {selected.Length} 条素材及其视频、引用资源和提示词吗？此操作无法撤销。", $"已删除 {selected.Length} 条素材，网页索引已更新。", "删除完成");
+        DeleteAssets(selected, "批量删除", $"确定删除选中的 {selected.Length} 条素材及其引用资源和提示词吗？仍被其他素材引用的视频会保留。此操作无法撤销。", $"已删除 {selected.Length} 条素材，网页索引已更新。", "删除完成");
     }
 
     private void ClearLibrary_Click(object sender, RoutedEventArgs eventArgs)
@@ -931,7 +931,7 @@ public partial class LibraryManagerWindow : System.Windows.Controls.UserControl
             {
                 foreach (var row in rows)
                 {
-                    assetManager.Delete(row.Asset);
+                    assetManager.Delete(row.Asset, configuration.AssetsDirectory);
                 }
 
                 indexPublisher.Publish(configuration.AssetsDirectory, configuration.WebViewerDirectory,

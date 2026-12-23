@@ -118,6 +118,9 @@ public sealed class ImportPreviewRecord
 
     public bool IsPromptConfirmed { get; private set; }
 
+    public bool NeedsDefaultPrompt =>
+        !IsPromptConfirmed && string.IsNullOrWhiteSpace(ConfirmedPrompt);
+
     public ImportState ImportState { get; private set; }
 
     public string? ImportMessage { get; private set; }
